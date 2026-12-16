@@ -1,0 +1,45 @@
+name: Delete Cloudflare Preview on PR Merge
+
+on:
+  pull_request:
+    types:
+      - closed
+
+jobs:
+  delete-preview:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set branch name
+        run: echo "BRANCH=${{ github.event.pull_request.head.ref }}" >> $GITHUB_ENV
+
+      - name: Get deployments from Cloudflare
+        run: |
+          curl -s -X GET \
+            "https://api.cloudflare.com/client/v4/accounts/${{ secrets.CF_ACCOUNT_ID }}/pages/projects/${{ secrets.CF_PROJECT_NAME }}/deployments" \
+            -H "Authorization: Bearer ${{ secrets.CF_API_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -o deployments.json
+
+      - name: Delete preview deployments for this branch
+        run: |
+          DEPLOYMENT_IDS=$(cat deployments.json | jq -r \
+            --arg BRANCH "$BRANCH" '
+            .result[]
+            | select(.environment == "preview")
+            | select(.deployment_trigger.metadata.branch == $BRANCH)
+            | .id
+          ')
+
+          if [ -z "$DEPLOYMENT_IDS" ]; then
+            echo "No matching preview deployments found for branch: $BRANCH"
+            exit 0
+          fi
+
+          for ID in $DEPLOYMENT_IDS; do
+            echo "Deleting preview deployment: $ID"
+            curl -s -X DELETE \
+              "https://api.cloudflare.com/client/v4/accounts/${{ secrets.CF_ACCOUNT_ID }}/pages/projects/${{ secrets.CF_PROJECT_NAME }}/deployments/${ID}?force=true" \
+              -H "Authorization: Bearer ${{ secrets.CF_API_TOKEN }}"
+          done
